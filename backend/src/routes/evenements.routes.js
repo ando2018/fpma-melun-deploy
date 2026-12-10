@@ -5,7 +5,7 @@ const asyncRouter = require('../utils/asyncRouter');
 const { optimizeUpload } = require('../utils/optimizeImage');
 const { col, NO_ID } = require('../utils/db');
 const { toAbsoluteUrl } = require('../utils/baseUrl');
-const { requireTab } = require('../utils/auth');
+const { requireTab, requireAdmin } = require('../utils/auth');
 
 const router = asyncRouter();
 const evenements = () => col('evenements');
@@ -110,7 +110,8 @@ router.put('/:id', canEdit, async (req, res) => {
 });
 
 // DELETE /api/evenements/:id
-router.delete('/:id', canEdit, async (req, res) => {
+// Suppression : réservée au superadmin (les autres droits peuvent créer et modifier).
+router.delete('/:id', requireAdmin, async (req, res) => {
   const { deletedCount } = await evenements().deleteOne({ id: req.params.id });
   if (!deletedCount) return res.status(404).json({ error: 'Évènement introuvable' });
   res.status(204).end();

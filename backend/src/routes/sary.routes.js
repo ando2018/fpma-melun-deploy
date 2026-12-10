@@ -5,7 +5,7 @@ const asyncRouter = require('../utils/asyncRouter');
 const { optimizeUpload } = require('../utils/optimizeImage');
 const { col, NO_ID, isDuplicateKey } = require('../utils/db');
 const { getBaseUrl } = require('../utils/baseUrl');
-const { requireTab } = require('../utils/auth');
+const { requireTab, requireAdmin } = require('../utils/auth');
 
 // Albums photo : les fichiers (images, vidéos) restent sur le disque, dans
 // storage/sary/<id-album>/ ; le nom de l'album, sa date, les liens YouTube et les titres
@@ -144,7 +144,8 @@ router.put('/:id', canEdit, async (req, res) => {
 });
 
 // DELETE /api/sary/:id - supprime l'album, son dossier et tout son contenu
-router.delete('/:id', canEdit, async (req, res) => {
+// Suppression : réservée au superadmin (les autres droits peuvent créer et modifier).
+router.delete('/:id', requireAdmin, async (req, res) => {
   const { deletedCount } = await albums().deleteOne({ id: req.params.id });
   const dir = albumDir(req.params.id);
   const hadFolder = fs.existsSync(dir) && path.dirname(dir) === SARY_DIR;
@@ -203,7 +204,7 @@ router.post('/:id/medias', canEdit, upload.single('file'), optimizeUpload, async
 });
 
 // DELETE /api/sary/:id/medias/:mediaId - supprime un fichier ou un lien externe
-router.delete('/:id/medias/:mediaId', canEdit, async (req, res) => {
+router.delete('/:id/medias/:mediaId', requireAdmin, async (req, res) => {
   const album = await findAlbum(req.params.id);
   if (!album) return res.status(404).json({ error: 'Album introuvable' });
 
