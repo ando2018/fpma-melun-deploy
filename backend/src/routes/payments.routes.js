@@ -32,6 +32,17 @@ const STATUSES = ['pending', 'processing', 'paid', 'failed', 'expired', 'abandon
 const ONLINE_SETTING = 'payments-online';
 const PAUSED_MESSAGE = 'Le paiement en ligne est momentanément indisponible.';
 
+// Mode de paiement utilisé sur le site : Stripe (paiement sur le site) ou AssoConnect
+// (boutons et QR codes qui ouvrent la page de don AssoConnect). Choisi par le superadmin.
+const PROVIDER_SETTING = 'payments-provider';
+const PROVIDERS = ['stripe', 'assoconnect'];
+const PROVIDER_LABELS = { stripe: 'Stripe', assoconnect: 'AssoConnect' };
+
+async function providerState() {
+  const state = await getSetting(PROVIDER_SETTING, null);
+  return { provider: PROVIDERS.includes(state?.provider) ? state.provider : 'stripe', changedBy: state?.by || null, changedAt: state?.at || null };
+}
+
 async function onlineState() {
   const state = await getSetting(ONLINE_SETTING, null);
   return { active: state?.active !== false, changedBy: state?.by || null, changedAt: state?.at || null };
@@ -72,8 +83,9 @@ function publicChoice(c) {
   };
 }
 
-async function logAction(req, action, detail) {
-  await logs().insertOne({ at: new Date().toISOString(), user: req.user?.username || null, action, detail });
+// scope : 'stripe' (par défaut), 'asso' (AssoConnect) ou 'general' (affiché dans les deux journaux).
+async function logAction(req, action, detail, scope = 'stripe') {
+  await logs().insertOne({ at: new Date().toISOString(), user: req.user?.username || null, action, detail, scope });
 }
 
 // Ajoute une étape à l'historique d'un paiement (et change son statut si besoin).
@@ -207,8 +219,11 @@ function tooManyCheckouts(ip) {
 
 router.get('/config', async (req, res) => {
   const { active } = await onlineState();
+  const { provider } = await providerState();
   const configured = stripe.isConfigured();
-  res.json({ enabled: configured && active, paused: !active, mode: configured ? stripe.mode() : null });
+  // AssoConnect : rien à configurer sur le serveur, la page de don est chez AssoConnect.
+  const ready = provider === 'assoconnect' || configured;
+  res.json({ provider, enabled: ready && active, paused: !active, mode: provider === 'stripe' && configured ? stripe.mode() : null });
 });
 
 router.get('/choices', async (req, res) => {
@@ -226,6 +241,7 @@ router.get('/choices/:slug', async (req, res) => {
 router.post('/checkout', async (req, res) => {
   if (!stripe.isConfigured()) return res.status(503).json({ error: 'Le paiement en ligne n’est pas encore disponible.' });
   if (!(await onlineState()).active) return res.status(503).json({ error: PAUSED_MESSAGE });
+  if ((await providerState()).provider !== 'stripe') return res.status(503).json({ error: 'Le paiement par carte sur le site n’est pas utilisé : faites votre don sur AssoConnect.' });
   if (tooManyCheckouts(req.ip)) return res.status(429).json({ error: 'Trop de tentatives : réessayez dans quelques minutes.' });
   const choice = await choices().findOne({ slug: String(req.body?.slug || ''), active: true }, NO_ID);
   if (!choice) return res.status(404).json({ error: 'Ce choix de paiement n’est plus disponible.' });
@@ -442,7 +458,19 @@ router.post('/admin/payments/:id/receipt', canManage, async (req, res) => {
 
 // GET /api/payments/admin/status - état de la configuration Stripe et e-mail (sans les clés).
 router.get('/admin/status', canManage, async (req, res) => {
-  res.json({ ...stripe.diagnose(), smtp: require('../utils/mailer').isSmtpConfigured(), online: await onlineState() });
+  res.json({ ...stripe.diagnose(), smtp: require('../utils/mailer').isSmtpConfigured(), online: await onlineState(), provider: await providerState() });
+});
+
+// PUT /api/payments/admin/provider  { provider: 'stripe' | 'assoconnect' } - superadmin uniquement.
+router.put('/admin/provider', requireAdmin, async (req, res) => {
+  const provider = req.body?.provider;
+  if (!PROVIDERS.includes(provider)) return res.status(400).json({ error: 'Mode de paiement inconnu.' });
+  const current = await providerState();
+  await setSetting(PROVIDER_SETTING, { provider, by: req.user.username, at: new Date().toISOString() });
+  if (current.provider !== provider) {
+    await logAction(req, 'Mode de paiement changé', `${PROVIDER_LABELS[current.provider]} → ${PROVIDER_LABELS[provider]}`, 'general');
+  }
+  res.json(await providerState());
 });
 
 // PUT /api/payments/admin/online  { active } - superadmin uniquement.
@@ -450,12 +478,171 @@ router.put('/admin/online', requireAdmin, async (req, res) => {
   if (typeof req.body?.active !== 'boolean') return res.status(400).json({ error: 'Valeur « active » manquante.' });
   const active = req.body.active;
   await setSetting(ONLINE_SETTING, { active, by: req.user.username, at: new Date().toISOString() });
-  await logAction(req, active ? 'Paiement en ligne activé' : 'Paiement en ligne désactivé', active ? 'Les pages de paiement sont de nouveau ouvertes.' : PAUSED_MESSAGE);
+  await logAction(req, active ? 'Paiement en ligne activé' : 'Paiement en ligne désactivé', active ? 'Les pages de paiement sont de nouveau ouvertes.' : PAUSED_MESSAGE, 'general');
   res.json(await onlineState());
 });
 
+// GET /api/payments/admin/logs?scope=stripe|asso - les actions communes (mode, interrupteur) dans les deux.
 router.get('/admin/logs', canManage, async (req, res) => {
-  res.json(await logs().find({}, NO_ID).sort({ at: -1 }).limit(300).toArray());
+  const filter = req.query.scope === 'asso' ? { scope: { $in: ['asso', 'general'] } } : { scope: { $ne: 'asso' } };
+  res.json(await logs().find(filter, NO_ID).sort({ at: -1 }).limit(300).toArray());
+});
+
+// ---------- AssoConnect ----------
+// Types de don (Don, Adidy, Construction…) qui renvoient chacun vers une page de don
+// AssoConnect, par un bouton ou un QR code. Le paiement se fait chez AssoConnect : le site
+// garde l'historique des clics et des scans (passage par /asso/:slug/go) et le journal
+// des actions de l'admin.
+const assoDons = () => col('asso_dons');
+const assoClicks = () => col('asso_clicks');
+const CLICK_SOURCES = ['bouton', 'qr'];
+const CLICK_DEDUP_MS = 30 * 1000;
+
+function publicAssoDon(d) {
+  return { id: d.id, slug: d.slug, name: d.name, description: d.description };
+}
+
+function readAssoDon(body) {
+  const errors = [];
+  const name = String(body.name || '').trim().slice(0, 60);
+  if (name.length < 2) errors.push('Le nom est obligatoire.');
+  const description = String(body.description || '').trim().slice(0, 500);
+  const url = String(body.url || '').trim().slice(0, 500);
+  let parsed = null;
+  try {
+    parsed = new URL(url);
+  } catch {
+    // vérifié ci-dessous
+  }
+  if (!parsed || parsed.protocol !== 'https:') errors.push('Lien AssoConnect invalide : collez l’adresse complète de la page de don (https://…).');
+  return {
+    errors,
+    fields: {
+      name,
+      description,
+      url: parsed ? parsed.href : url,
+      active: body.active !== false,
+      order: Number.isFinite(Number(body.order)) ? Number(body.order) : 0
+    }
+  };
+}
+
+async function uniqueAssoSlug(name, exceptId) {
+  const base = slugify(name);
+  for (let i = 1; ; i++) {
+    const slug = i === 1 ? base : `${base}-${i}`;
+    const existing = await assoDons().findOne({ slug });
+    if (!existing || existing.id === exceptId) return slug;
+  }
+}
+
+// Un même visiteur qui clique plusieurs fois de suite ne compte qu'une fois.
+const recentClicks = new Map();
+function isRepeatClick(key) {
+  const now = Date.now();
+  for (const [k, t] of recentClicks) if (now - t > CLICK_DEDUP_MS) recentClicks.delete(k);
+  if (recentClicks.has(key)) return true;
+  recentClicks.set(key, now);
+  return false;
+}
+
+router.get('/asso', async (req, res) => {
+  const list = await assoDons().find({ active: true }, NO_ID).sort({ order: 1, name: 1 }).toArray();
+  res.json(list.map(publicAssoDon));
+});
+
+router.get('/asso/:slug', async (req, res) => {
+  const don = await assoDons().findOne({ slug: req.params.slug, active: true }, NO_ID);
+  if (!don) return res.status(404).json({ error: 'Ce don n’existe pas ou n’est plus proposé.' });
+  res.json(publicAssoDon(don));
+});
+
+// GET /api/payments/asso/:slug/go?src=bouton|qr - enregistre le clic (ou le scan du QR
+// code) puis redirige vers la page de don AssoConnect. Don désactivé, paiement coupé ou
+// Stripe choisi : retour sur la page /paiement du site.
+router.get('/asso/:slug/go', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const don = await assoDons().findOne({ slug: req.params.slug }, NO_ID);
+  const back = `${getBaseUrl(req)}/paiement`;
+  if (!don || don.active === false) return res.redirect(302, back);
+  if (!(await onlineState()).active || (await providerState()).provider !== 'assoconnect') return res.redirect(302, back);
+  const source = CLICK_SOURCES.includes(req.query.src) ? req.query.src : 'bouton';
+  if (!isRepeatClick(`${req.ip}|${don.id}|${source}`)) {
+    const ua = String(req.get('user-agent') || '');
+    await assoClicks().insertOne({
+      id: newId('clic'),
+      at: new Date().toISOString(),
+      donId: don.id,
+      donName: don.name,
+      source,
+      device: /mobi|android|iphone|ipad/i.test(ua) ? 'mobile' : 'ordinateur'
+    });
+  }
+  res.redirect(302, don.url);
+});
+
+router.get('/admin/asso', canManage, async (req, res) => {
+  const list = await assoDons().find({}, NO_ID).sort({ order: 1, name: 1 }).toArray();
+  // Nombre de clics et de scans de chaque don.
+  const counts = await assoClicks()
+    .aggregate([{ $group: { _id: { donId: '$donId', source: '$source' }, n: { $sum: 1 } } }])
+    .toArray();
+  const count = (id, source) => counts.find(c => c._id.donId === id && c._id.source === source)?.n || 0;
+  res.json(list.map(d => ({ ...d, clicks: count(d.id, 'bouton'), scans: count(d.id, 'qr') })));
+});
+
+router.post('/admin/asso', canManage, async (req, res) => {
+  const { errors, fields } = readAssoDon(req.body || {});
+  if (errors.length) return res.status(400).json({ error: errors.join(' ') });
+  const now = new Date().toISOString();
+  const don = { id: newId('asso'), slug: await uniqueAssoSlug(fields.name), ...fields, createdAt: now, updatedAt: now, createdBy: req.user.username };
+  try {
+    await assoDons().insertOne({ ...don });
+  } catch (err) {
+    if (isDuplicateKey(err)) return res.status(409).json({ error: 'Un don porte déjà ce nom.' });
+    throw err;
+  }
+  await logAction(req, 'Don créé', `${don.name} → ${don.url}`, 'asso');
+  res.status(201).json(don);
+});
+
+router.put('/admin/asso/:id', canManage, async (req, res) => {
+  const current = await assoDons().findOne({ id: req.params.id }, NO_ID);
+  if (!current) return res.status(404).json({ error: 'Don introuvable.' });
+  const { errors, fields } = readAssoDon({ ...current, ...req.body });
+  if (errors.length) return res.status(400).json({ error: errors.join(' ') });
+  const update = { ...fields, updatedAt: new Date().toISOString() };
+  await assoDons().updateOne({ id: current.id }, { $set: update });
+  const names = { name: 'nom', description: 'description', url: 'lien', active: 'état', order: 'ordre' };
+  const changes = Object.keys(fields).filter(k => JSON.stringify(fields[k]) !== JSON.stringify(current[k]));
+  let action = 'Don modifié';
+  if (changes.length === 1 && changes[0] === 'active') action = fields.active ? 'Don activé' : 'Don désactivé';
+  const detail = changes.includes('url')
+    ? `${fields.name} : lien ${current.url} → ${fields.url}`
+    : `${fields.name} : ${changes.map(k => names[k]).join(', ') || 'aucun changement'}`;
+  await logAction(req, action, detail, 'asso');
+  res.json({ ...current, ...update });
+});
+
+router.delete('/admin/asso/:id', canManage, async (req, res) => {
+  const current = await assoDons().findOne({ id: req.params.id }, NO_ID);
+  if (!current) return res.status(404).json({ error: 'Don introuvable.' });
+  await assoDons().deleteOne({ id: current.id });
+  await logAction(req, 'Don supprimé', `${current.name} (${current.url})`, 'asso');
+  res.status(204).end();
+});
+
+// GET /api/payments/admin/asso-clicks?don=&source=bouton|qr&from=AAAA-MM-JJ&to=AAAA-MM-JJ
+router.get('/admin/asso-clicks', canManage, async (req, res) => {
+  const filter = {};
+  if (req.query.don) filter.donId = String(req.query.don);
+  if (CLICK_SOURCES.includes(req.query.source)) filter.source = req.query.source;
+  if (req.query.from || req.query.to) {
+    filter.at = {};
+    if (req.query.from) filter.at.$gte = `${req.query.from}T00:00:00`;
+    if (req.query.to) filter.at.$lte = `${req.query.to}T23:59:59.999Z`;
+  }
+  res.json(await assoClicks().find(filter, NO_ID).sort({ at: -1 }).limit(2000).toArray());
 });
 
 module.exports = router;

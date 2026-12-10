@@ -1,7 +1,7 @@
 const asyncRouter = require('../utils/asyncRouter');
 const { col, NO_ID, isDuplicateKey } = require('../utils/db');
 const { createSignedValue, verifySignedValue, hashPassword, verifyPassword } = require('../utils/auth');
-const { modeLabels, formatNumero, parseNumero, normalizeEmail, logClient, visibleVersements, linkPastPayments } = require('../utils/clients');
+const { modeLabels, formatNumero, parseNumero, normalizeEmail, logClient, visibleVersements, linkPastPayments, espaceDisplay, espaceFooterLink } = require('../utils/clients');
 const messaging = require('../utils/messaging');
 const { isSpecial, voteView, castBallot } = require('../utils/votes');
 
@@ -19,6 +19,24 @@ function text(value, max) {
 
 const router = asyncRouter();
 const clients = () => col('clients');
+
+// Parties de l'espace cachées par le superadmin (Admin → Paroissiens et dons) : refusées.
+function onlyIfShown(key) {
+  return async (req, res, next) => {
+    if ((await espaceDisplay())[key]) return next();
+    res.status(403).json({ error: 'Cette partie de l’espace paroissien n’est pas disponible pour le moment.' });
+  };
+}
+// GET /api/espace-client/lien-footer - public : afficher le lien « Espace paroissien » en bas de page ?
+router.get('/lien-footer', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ show: await espaceFooterLink() });
+});
+
+router.use('/votes', onlyIfShown('votes'));
+router.use('/messages', onlyIfShown('messages'));
+router.use('/groupes', onlyIfShown('groupe'));
+router.use('/profil', onlyIfShown('profil'));
 
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const WINDOW_MS = 15 * 60 * 1000;
@@ -140,27 +158,34 @@ router.get('/me', requireClient, async (req, res) => {
         .sort({ date: -1, createdAt: -1 })
         .toArray()
     : [];
+  // Parties choisies par le superadmin : ce qui est caché n'est pas envoyé.
+  const display = await espaceDisplay();
   res.json({
     ...profile(client),
+    display,
     telephone: client.telephone || '',
     adresse: client.adresse || '',
     groupes: (client.groupes || []).map(id => names.get(id)).filter(Boolean),
     // Postes (Directeur du groupe SLK…) : donnent accès à l'onglet du groupe.
     postes: (client.postes || []).filter(p => names.has(p.groupId)).map(p => ({ poste: p.poste, groupId: p.groupId, groupName: names.get(p.groupId) })),
-    conjoint: family.filter(p => p.id === client.conjointId).map(p => `${p.prenom} ${p.nom}`)[0] || null,
-    enfants: family.filter(p => p.id !== client.conjointId).map(p => `${p.prenom} ${p.nom}`),
+    conjoint: display.famille ? family.filter(p => p.id === client.conjointId).map(p => `${p.prenom} ${p.nom}`)[0] || null : null,
+    enfants: display.famille ? family.filter(p => p.id !== client.conjointId).map(p => `${p.prenom} ${p.nom}`) : [],
     memberSince: client.createdAt,
     // Messages non lus (individuels et des groupes) : pastille de l'onglet « Messages ».
-    messagesNonLus: (await messaging.clientThreads(client)).filter(t => t.unread).length,
+    messagesNonLus: display.messages ? (await messaging.clientThreads(client)).filter(t => t.unread).length : 0,
     // Faux : on lui propose de vérifier et compléter ses informations (après la première connexion).
-    profileReviewed: !!client.profileReviewedAt,
-    versements: list.map(shown),
-    enfantsQuetes: children.map(c => ({
-      id: c.id,
-      prenom: c.prenom,
-      nom: c.nom,
-      versements: childList.filter(v => v.clientId === c.id).map(shown)
-    }))
+    // Modification cachée : la proposition n'est pas affichée.
+    profileReviewed: !!client.profileReviewedAt || !display.profil,
+    versements: display.quetes ? list.map(shown) : [],
+    enfantsQuetes:
+      display.quetes && display.quetesEnfants
+        ? children.map(c => ({
+            id: c.id,
+            prenom: c.prenom,
+            nom: c.nom,
+            versements: childList.filter(v => v.clientId === c.id).map(shown)
+          }))
+        : []
   });
 });
 

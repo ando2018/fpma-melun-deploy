@@ -22,6 +22,11 @@ const {
   linkPastPayments,
   SHOW_STRIPE_SETTING,
   showStripe,
+  ESPACE_DISPLAY_SETTING,
+  ESPACE_DISPLAY_KEYS,
+  espaceDisplay,
+  FOOTER_LINK_SETTING,
+  espaceFooterLink,
   visibleVersements
 } = require('../utils/clients');
 
@@ -453,7 +458,40 @@ router.get('/historique', journal, async (req, res) => {
 // ---------- Réglages (superadmin) ----------
 
 router.get('/reglages', async (req, res) => {
-  res.json({ showStripe: await showStripe() });
+  res.json({ showStripe: await showStripe(), espace: await espaceDisplay(), footerLink: await espaceFooterLink() });
+});
+
+// PUT /api/clients/reglages/lien-footer  { show } - lien « Espace paroissien » du bas de page (superadmin).
+router.put('/reglages/lien-footer', requireAdmin, async (req, res) => {
+  if (typeof req.body?.show !== 'boolean') return res.status(400).json({ error: 'Valeur « show » manquante.' });
+  const current = await espaceFooterLink();
+  await setSetting(FOOTER_LINK_SETTING, req.body.show);
+  if (current !== req.body.show) {
+    await logClient(null, req.user.username, req.body.show ? 'Lien « Espace paroissien » affiché' : 'Lien « Espace paroissien » masqué', 'Bas de page du site');
+  }
+  res.json({ footerLink: req.body.show });
+});
+
+// PUT /api/clients/reglages/espace  { quetes, quetesEnfants, votes, messages, groupe, profil, famille }
+// Parties visibles dans l'espace paroissien (superadmin).
+const ESPACE_LABELS = {
+  quetes: 'Mes quêtes',
+  quetesEnfants: 'Quêtes des enfants rattachés',
+  votes: 'Mes votes',
+  messages: 'Messages',
+  groupe: 'Onglet du groupe (postes)',
+  profil: 'Modifier mes informations',
+  famille: 'Conjoint et enfants'
+};
+router.put('/reglages/espace', requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  if (ESPACE_DISPLAY_KEYS.some(k => typeof body[k] !== 'boolean')) return res.status(400).json({ error: 'Réglage incomplet.' });
+  const current = await espaceDisplay();
+  const next = Object.fromEntries(ESPACE_DISPLAY_KEYS.map(k => [k, body[k]]));
+  await setSetting(ESPACE_DISPLAY_SETTING, next);
+  const changes = ESPACE_DISPLAY_KEYS.filter(k => current[k] !== next[k]).map(k => `${ESPACE_LABELS[k]} : ${next[k] ? 'affiché' : 'caché'}`);
+  if (changes.length) await logClient(null, req.user.username, 'Affichage de l’espace paroissien modifié', changes.join(' ; '));
+  res.json(next);
 });
 
 router.put('/reglages', requireAdmin, async (req, res) => {

@@ -9,7 +9,7 @@ const SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex')
 
 // Onglets de l'administration auxquels on peut donner accès. Un administrateur les a
 // tous, plus la gestion des utilisateurs.
-const ADMIN_TABS = ['vaovao', 'direct', 'evenements', 'banniere', 'sary', 'diaporama', 'notifications', 'messages', 'stats', 'tombola', 'paiements', 'clients'];
+const ADMIN_TABS = ['vaovao', 'direct', 'evenements', 'banniere', 'sary', 'diaporama', 'notifications', 'messages', 'stats', 'tombola', 'paiements', 'clients', 'birao', 'parametres'];
 
 // Sous-onglets de « Paroissiens et dons » : droits enregistrés comme « clients.quetes »…
 // Sans aucun de ces droits, l'onglet « clients » donne accès à tout (comptes d'avant).

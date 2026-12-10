@@ -45,6 +45,23 @@ async function showStripe() {
   return (await getSetting(SHOW_STRIPE_SETTING, true)) !== false;
 }
 
+// Ce que voient les paroissiens dans leur espace, choisi par le superadmin. Tout est affiché
+// par défaut ; une partie cachée n'est plus envoyée par le serveur (et ses actions sont refusées).
+const ESPACE_DISPLAY_SETTING = 'espace-display';
+const ESPACE_DISPLAY_KEYS = ['quetes', 'quetesEnfants', 'votes', 'messages', 'groupe', 'profil', 'famille'];
+
+// Lien « Espace paroissien » dans le bas de page du site (affiché par défaut).
+const FOOTER_LINK_SETTING = 'espace-footer-link';
+
+async function espaceFooterLink() {
+  return (await getSetting(FOOTER_LINK_SETTING, true)) !== false;
+}
+
+async function espaceDisplay() {
+  const saved = (await getSetting(ESPACE_DISPLAY_SETTING, {})) || {};
+  return Object.fromEntries(ESPACE_DISPLAY_KEYS.map(k => [k, saved[k] !== false]));
+}
+
 // Filtre MongoDB des versements visibles.
 async function visibleVersements() {
   return (await showStripe()) ? {} : { source: { $ne: 'stripe' } };
@@ -328,6 +345,11 @@ module.exports = {
   DEFAULT_TYPES,
   SHOW_STRIPE_SETTING,
   showStripe,
+  ESPACE_DISPLAY_SETTING,
+  ESPACE_DISPLAY_KEYS,
+  espaceDisplay,
+  FOOTER_LINK_SETTING,
+  espaceFooterLink,
   visibleVersements,
   newId,
   formatNumero,

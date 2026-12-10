@@ -20,11 +20,16 @@ const INDEXES = {
   users: [{ key: { username: 1 }, unique: true }],
   sary_albums: [{ key: { id: 1 }, unique: true }],
   bannieres: [{ key: { id: 1 }, unique: true }],
+  // Page « Ny Birao sy ny Sampana » : profils par section.
+  profils: [{ key: { id: 1 }, unique: true }, { key: { categorie: 1, order: 1 } }],
   live_recordings: [{ key: { id: 1 }, unique: true }, { key: { startedAt: -1 } }],
   live_sessions: [{ key: { id: 1 }, unique: true }, { key: { startedAt: -1 } }],
   payment_choices: [{ key: { id: 1 }, unique: true }, { key: { slug: 1 }, unique: true }],
   payments: [{ key: { id: 1 }, unique: true }, { key: { stripeSessionId: 1 } }, { key: { createdAt: -1 } }],
   payment_logs: [{ key: { at: -1 } }],
+  // AssoConnect : types de don (lien vers la page de don) et historique des clics / scans.
+  asso_dons: [{ key: { id: 1 }, unique: true }, { key: { slug: 1 }, unique: true }],
+  asso_clicks: [{ key: { at: -1 } }, { key: { donId: 1 } }],
   tombola_events: [{ key: { id: 1 }, unique: true }],
   // Un même numéro ne peut jamais être vendu deux fois dans un évènement, même si deux
   // vendeurs valident au même instant.
