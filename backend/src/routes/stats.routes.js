@@ -90,7 +90,7 @@ router.post('/pageview', async (req, res) => {
 
   res.status(201).json({ success: true });
 
-  resolveLocationAsync(ip).catch(() => {});
+  // resolveLocationAsync(ip).catch(() => {});
 });
 
 // GET /api/stats/summary - statistiques agrégées pour le tableau de bord admin.
